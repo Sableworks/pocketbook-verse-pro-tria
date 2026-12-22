@@ -16,7 +16,7 @@ The on-device UI is in **English**. The title comes from Latin *tria*: three.
 2. Connect the PocketBook via USB (PC Link / mass storage).
 3. Copy `tria.app` to `applications/` on device storage (`/mnt/ext1/applications/`).
 4. **Disconnect USB** — with PC Link active, apps often cannot see files.
-5. Launch **Tria** from the applications menu.
+5. Launch **Tria** from the applications menu. The game first shows the Sableworks logo, then the Tria logo, and then the title screen. Tap or press a key to skip ahead.
 
 Progress is stored in `/mnt/ext1/.tria_save`. High scores are in `/mnt/ext1/.tria_scores`.
 

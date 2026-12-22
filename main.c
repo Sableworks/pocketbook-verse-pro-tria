@@ -1,5 +1,7 @@
 #include "inkview.h"
 #include "game.h"
+#include "sable_mark.h"
+#include "game_logo.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,8 +19,11 @@
 
 #define BEAT_TIMER "tr_beat"
 #define TICK_TIMER "tr_tick"
+#define SPLASH_TIMER "tr_splash"
 #define BEAT_MS 300
 #define BAD_MS 320
+#define SPLASH_BRAND_MS 800
+#define SPLASH_GAME_MS 900
 
 #define COL_BG 0xE8E4D8
 #define COL_HUD 0xFFFFFF
@@ -31,7 +36,8 @@
 #define COL_TEAL 0x1A8A8A
 
 enum {
-  SCR_TITLE = 0,
+  SCR_SPLASH = 0,
+  SCR_TITLE,
   SCR_PLAY,
   SCR_PAUSE,
   SCR_OVER,
@@ -61,6 +67,7 @@ static struct {
   Game game;
   int sw, sh;
   int screen;
+  int splash_phase;
   int busy;
   int phase;
   WavePlan plan;
@@ -108,6 +115,7 @@ static void persist_prefs(void);
 static void draw_screen(int full);
 static void refresh_board(void);
 static void beat_timer(void);
+static void splash_timer(void);
 static void start_from_plan(void);
 static void finish_busy(void);
 
@@ -710,6 +718,77 @@ static void refresh_board(void) {
   PartialUpdate(0, 0, ui.sw, ui.hud.h);
 }
 
+static struct {
+  unsigned short width, height, depth, scanline;
+  unsigned char data[SABLE_MARK_HEIGHT * SABLE_MARK_SCANLINE];
+} sable_mark;
+
+static struct {
+  unsigned short width, height, depth, scanline;
+  unsigned char data[GAME_LOGO_HEIGHT * GAME_LOGO_SCANLINE];
+} game_logo;
+
+static void init_splash_logos(void) {
+  sable_mark.width = SABLE_MARK_W;
+  sable_mark.height = SABLE_MARK_HEIGHT;
+  sable_mark.depth = SABLE_MARK_DEPTH;
+  sable_mark.scanline = SABLE_MARK_SCANLINE;
+  memcpy(sable_mark.data, sable_mark_data, sizeof(sable_mark_data));
+  game_logo.width = GAME_LOGO_W;
+  game_logo.height = GAME_LOGO_HEIGHT;
+  game_logo.depth = GAME_LOGO_DEPTH;
+  game_logo.scanline = GAME_LOGO_SCANLINE;
+  memcpy(game_logo.data, game_logo_data, sizeof(game_logo_data));
+}
+
+static void draw_centered_logo(const ibitmap *logo) {
+  int x = (ui.sw - logo->width) / 2;
+  int y = (ui.sh - logo->height) / 2;
+  DrawBitmap(x, y, logo);
+}
+
+static void draw_splash(void) {
+  ClearScreen();
+  FillArea(0, 0, ui.sw, ui.sh, COL_BG);
+  if (ui.splash_phase == 0) {
+    draw_centered_logo((const ibitmap *)&sable_mark);
+    text_center(ui.font_small, DGRAY, ui.sw / 2, ui.sh - 56,
+                "made by Mateusz Blumensztajn");
+  } else {
+    draw_centered_logo((const ibitmap *)&game_logo);
+  }
+  FullUpdate();
+}
+
+static void splash_finish(void) {
+  if (ui.screen != SCR_SPLASH) return;
+  ClearTimer(splash_timer);
+  ui.screen = SCR_TITLE;
+  draw_screen(1);
+}
+
+static void splash_advance(void) {
+  if (ui.screen != SCR_SPLASH) return;
+  if (ui.splash_phase == 0) {
+    ui.splash_phase = 1;
+    draw_splash();
+    SetHardTimer(SPLASH_TIMER, splash_timer, SPLASH_GAME_MS);
+    return;
+  }
+  splash_finish();
+}
+
+static void splash_timer(void) {
+  splash_advance();
+}
+
+static void start_splash(void) {
+  ui.screen = SCR_SPLASH;
+  ui.splash_phase = 0;
+  draw_splash();
+  SetHardTimer(SPLASH_TIMER, splash_timer, SPLASH_BRAND_MS);
+}
+
 static void draw_title(void) {
   char cont[64], num[32];
   static const char *labels[7] = {
@@ -854,7 +933,8 @@ static void draw_help(void) {
 
 static void draw_screen(int full) {
   layout();
-  if (ui.screen == SCR_TITLE) draw_title();
+  if (ui.screen == SCR_SPLASH) draw_splash();
+  else if (ui.screen == SCR_TITLE) draw_title();
   else if (ui.screen == SCR_PLAY) draw_play(full);
   else if (ui.screen == SCR_PAUSE) draw_pause();
   else if (ui.screen == SCR_OVER) draw_over();
@@ -1255,8 +1335,9 @@ static int main_handler(int type, int par1, int par2) {
     SetPanelType(0);
     game_load_scores(&ui.game, SCORE_PATH);
     game_load_prefs(&ui.coach_done, PREF_PATH);
-    ui.screen = SCR_TITLE;
+    init_splash_logos();
     layout();
+    start_splash();
     return 0;
   }
 
@@ -1271,6 +1352,7 @@ static int main_handler(int type, int par1, int par2) {
     persist_prefs();
     ClearTimer(beat_timer);
     ClearTimer(tick_timer);
+    ClearTimer(splash_timer);
     if (ui.font_title) CloseFont(ui.font_title);
     if (ui.font_hud) CloseFont(ui.font_hud);
     if (ui.font_ui) CloseFont(ui.font_ui);
@@ -1282,6 +1364,10 @@ static int main_handler(int type, int par1, int par2) {
     if (par1 == KEY_HOME) {
       persist_game();
       CloseApp();
+      return 0;
+    }
+    if (ui.screen == SCR_SPLASH) {
+      splash_finish();
       return 0;
     }
     if (par1 == KEY_BACK || par1 == KEY_MENU) {
@@ -1335,7 +1421,8 @@ static int main_handler(int type, int par1, int par2) {
         ui.swipe_used = 1;
     }
     if (!ui.swipe_used) {
-      if (ui.screen == SCR_TITLE) title_tap(x, y);
+      if (ui.screen == SCR_SPLASH) splash_finish();
+      else if (ui.screen == SCR_TITLE) title_tap(x, y);
       else if (ui.screen == SCR_PLAY) play_tap(x, y);
       else if (ui.screen == SCR_PAUSE) pause_tap(x, y);
       else if (ui.screen == SCR_OVER) over_tap(x, y);
