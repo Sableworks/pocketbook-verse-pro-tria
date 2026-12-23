@@ -229,6 +229,8 @@ static int test_paint(void) {
   expect(b.cells[2][2].color == 4, "paint color");
   b.cells[2][3].kind = KIND_BLANK;
   expect(!board_paint(&b, 2, 3, 1), "paint blank rejected");
+  b.cells[2][4].locked = 1;
+  expect(!board_paint(&b, 2, 4, 1), "paint locked rejected");
   return 0;
 }
 
@@ -282,7 +284,7 @@ static int test_save_roundtrip(void) {
   memset(&a, 0, sizeof(a));
   game_init(&a, MODE_TIMED, 99);
   a.score = 12345;
-  a.level = 3;
+  a.level = 4;
   a.hints = 8;
   a.paints = 4;
   a.board.cells[2][3].color = 5;
@@ -292,7 +294,7 @@ static int test_save_roundtrip(void) {
   memset(&b, 0, sizeof(b));
   expect(game_load(&b, sp), "load game");
   expect(b.score == 12345, "score rt");
-  expect(b.level == 3, "level rt");
+  expect(b.level == 4, "level rt");
   expect(b.mode == MODE_TIMED, "mode rt");
   expect(b.paints == 4, "paints rt");
   expect(b.board.cells[2][3].kind == KIND_CRUX, "crux rt");
@@ -306,6 +308,67 @@ static int test_save_roundtrip(void) {
   expect(b.scores[MODE_TIMED][0].score == 12345, "top score");
   remove(sp);
   remove(sc);
+  return 0;
+}
+
+static int count_flag(const Board *b, int locks) {
+  int r, c, n = 0;
+  for (r = 0; r < BOARD_N; r++)
+    for (c = 0; c < BOARD_N; c++) {
+      if (locks ? b->cells[r][c].locked : cell_blank(b->cells[r][c])) n++;
+    }
+  return n;
+}
+
+static int test_obstacles_stay_on_target(void) {
+  Board b;
+  int r, c;
+  board_seed(&b, 21);
+  board_fill_stable(&b);
+  board_place_obstacles(&b, 4);
+  expect(count_flag(&b, 1) == 2, "level 4 locks");
+  expect(count_flag(&b, 0) == 0, "level 4 blanks");
+  board_place_obstacles(&b, 5);
+  expect(count_flag(&b, 1) == 3, "level 5 locks");
+  expect(count_flag(&b, 0) == 1, "level 5 blanks");
+  board_place_obstacles(&b, 8);
+  expect(count_flag(&b, 1) == 6, "level 8 locks");
+  expect(count_flag(&b, 0) == 2, "level 8 blanks");
+  expect(board_has_move(&b), "obstacles leave a move");
+  for (r = 0; r < BOARD_N; r++)
+    for (c = 0; c < BOARD_N; c++)
+      if (cell_alive(b.cells[r][c]) && !cell_special(b.cells[r][c]))
+        b.cells[r][c].locked = 1;
+  board_trim_obstacles(&b, 8);
+  expect(count_flag(&b, 1) == 6, "trim stacked locks");
+  expect(board_has_move(&b), "trim leaves a move");
+  return 0;
+}
+
+static int test_locked_cannot_swap(void) {
+  Board b;
+  fill_unique(&b);
+  set_row(&b, 7, "11213456");
+  b.cells[6][2].color = 1;
+  b.cells[6][2].kind = KIND_NORMAL;
+  b.cells[6][2].locked = 1;
+  expect(!board_can_swap(&b, 6, 2, 7, 2), "locked stone stays put");
+  b.cells[6][2].locked = 0;
+  expect(board_can_swap(&b, 6, 2, 7, 2), "unlocked stone can swap");
+  return 0;
+}
+
+static int test_shuffle_keeps_blanks(void) {
+  Board b;
+  board_seed(&b, 5);
+  board_fill_stable(&b);
+  b.cells[3][3].kind = KIND_BLANK;
+  b.cells[3][3].color = 0;
+  b.cells[3][3].locked = 0;
+  board_shuffle(&b);
+  expect(cell_blank(b.cells[3][3]), "shuffle keeps blank");
+  expect(!board_has_match(&b), "shuffle has no opening match");
+  expect(board_has_move(&b), "shuffle leaves a move");
   return 0;
 }
 
@@ -376,6 +439,9 @@ int main(void) {
   test_save_roundtrip();
   test_play_swap();
   test_economy_once();
+  test_obstacles_stay_on_target();
+  test_locked_cannot_swap();
+  test_shuffle_keeps_blanks();
   if (fails) {
     fprintf(stderr, "%d test(s) failed\n", fails);
     return 1;

@@ -58,6 +58,7 @@ void board_clear(Board *b);
 void board_fill_stable(Board *b);
 void board_shuffle(Board *b);
 void board_place_obstacles(Board *b, int level);
+void board_trim_obstacles(Board *b, int level);
 
 int board_mark_matches(const Board *b, int marked[BOARD_N][BOARD_N]);
 int board_has_match(const Board *b);

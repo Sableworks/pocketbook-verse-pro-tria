@@ -26,13 +26,13 @@ Progress is stored in `/mnt/ext1/.tria_save`. High scores are in `/mnt/ext1/.tri
 | --- | --- |
 | **Classic** | Finish each level goal. The run ends when no moves remain (the board shuffles once for free, then Mix charges). |
 | **Endless** | No game over. The board reshuffles automatically. Goals still advance the level. |
-| **Timed** | 75 seconds. A cascade of 2+ adds 2 seconds; each level adds 8 seconds (cap 150). The clock keeps running during cascades. |
+| **Timed** | 75 seconds. A cascade of 2+ adds 2 seconds; each level adds 8 seconds (cap 150). The clock keeps running during cascades and stops while the game is paused. |
 
 ## Level goals
 
 Each level asks for one task: clear stones, collect a color, make specials, reach a cascade, score points, or unlock stones. Completing the goal raises the level and grants tools.
 
-From level 4 some stones are **locked** (match once to unlock). From level 5 **blank** cells block the board.
+From level 4 some stones are **locked**. A locked stone cannot be swapped or painted, and the first match only unlocks it. Smash, Bolt, and special blasts still clear a locked stone. From level 5 **blank** cells block the board. One level goal is to unlock stones.
 
 ## Specials
 

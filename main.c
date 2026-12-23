@@ -80,6 +80,7 @@ static struct {
   int bad_r0, bad_c0, bad_r1, bad_c1;
   int last_pts;
   int help_page;
+  int help_from;
   int score_mode;
   int coach;
   int coach_done;
@@ -112,12 +113,15 @@ static const int STONE_COL[N_COLORS + 1] = {
 static void persist_game(void);
 static void persist_scores(void);
 static void persist_prefs(void);
+static void arm_clock(void);
 static void draw_screen(int full);
 static void refresh_board(void);
 static void beat_timer(void);
+static void tick_timer(void);
 static void splash_timer(void);
 static void start_from_plan(void);
 static void finish_busy(void);
+static void settle_now(void);
 
 static int hit_rect(Rect r, int x, int y) {
   return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
@@ -335,7 +339,10 @@ static int cell_at(int x, int y, int *r, int *c) {
   return 1;
 }
 
+static void settle_now(void);
+
 static void persist_game(void) {
+  settle_now();
   if (ui.game.status == ST_PLAYING)
     game_save(&ui.game, SAVE_PATH);
 }
@@ -408,6 +415,14 @@ static void start_from_plan(void) {
   SetHardTimer(BEAT_TIMER, beat_timer, BEAT_MS);
 }
 
+static void settle_now(void) {
+  int guard = 0;
+  ClearTimer(beat_timer);
+  while (ui.busy && guard++ < 240)
+    beat_timer();
+  ClearTimer(beat_timer);
+}
+
 static void beat_timer(void) {
   if (ui.phase == R_BAD) {
     board_swap(&ui.game.board, ui.bad_r0, ui.bad_c0, ui.bad_r1, ui.bad_c1);
@@ -463,9 +478,16 @@ static void start_bad_swap(int r0, int c0, int r1, int c1) {
   SetHardTimer(BEAT_TIMER, beat_timer, BAD_MS);
 }
 
+static void arm_clock(void) {
+  ClearTimer(tick_timer);
+  if (ui.game.mode == MODE_TIMED && ui.game.status == ST_PLAYING &&
+      ui.screen == SCR_PLAY)
+    SetHardTimer(TICK_TIMER, tick_timer, 1000);
+}
+
 static void tick_timer(void) {
-  if (ui.screen != SCR_PLAY || ui.game.mode != MODE_TIMED) return;
-  if (ui.game.status != ST_PLAYING) return;
+  if (ui.game.mode != MODE_TIMED || ui.game.status != ST_PLAYING) return;
+  if (ui.screen != SCR_PLAY) return;
   ui.game.time_left--;
   if (ui.game.time_left <= 0) {
     ui.game.time_left = 0;
@@ -504,9 +526,7 @@ static void start_mode(int mode) {
   ui.screen = SCR_PLAY;
   persist_game();
   ui.has_save = 1;
-  ClearTimer(tick_timer);
-  if (mode == MODE_TIMED)
-    SetHardTimer(TICK_TIMER, tick_timer, 1000);
+  arm_clock();
   draw_screen(1);
 }
 
@@ -900,8 +920,10 @@ static void draw_help(void) {
     "circle, diamond, triangle, square, hex, plus, ring.\n\n"
     "Cascades score more. Each level has a goal: clear stones, "
     "collect a color, make specials, chain a cascade, or score. "
-    "Finishing a goal grants tools. From level 4 some stones are locked; "
-    "from level 5 blank cells block the board.";
+    "Finishing a goal grants tools. From level 4 some stones are locked: "
+    "a locked stone cannot be swapped or painted, and the first match only unlocks it. "
+    "Smash, Bolt, and special blasts still clear a locked stone. "
+    "From level 5 blank cells block the board. One goal is to unlock stones.";
   const char *p1 =
     "Specials\n"
     "4 in a row — Orbis: clears a 3x3.\n"
@@ -974,7 +996,22 @@ static void use_mix(void) {
 
 static int try_play_swap(int r0, int c0, int r1, int c1) {
   int kind;
+  Cell a, d;
   if (!board_adjacent(r0, c0, r1, c1)) return 0;
+  a = ui.game.board.cells[r0][c0];
+  d = ui.game.board.cells[r1][c1];
+  if (a.locked || d.locked) {
+    set_toast("Locked stone");
+    ui.sel_r = ui.sel_c = -1;
+    refresh_board();
+    return 0;
+  }
+  if (!cell_alive(a) || !cell_alive(d)) {
+    set_toast("Blank cell");
+    ui.sel_r = ui.sel_c = -1;
+    refresh_board();
+    return 0;
+  }
   kind = game_try_swap(&ui.game, r0, c0, r1, c1);
   if (kind == SWAP_NONE) {
     start_bad_swap(r0, c0, r1, c1);
@@ -1031,8 +1068,8 @@ static void play_cell(int r, int c) {
     return;
   }
   if (ui.game.armed == PWR_PAINT) {
-    if (!cell_alive(cell) || cell.kind == KIND_OMNIS) {
-      set_toast("Cannot paint that");
+    if (!cell_alive(cell) || cell.kind == KIND_OMNIS || cell.locked) {
+      set_toast(cell.locked ? "Locked stone" : "Cannot paint that");
       refresh_board();
       return;
     }
@@ -1149,8 +1186,11 @@ static void play_tap(int x, int y) {
     return;
   }
   if (hit_rect(ui.menu_btn, x, y)) {
+    settle_now();
+    if (ui.screen != SCR_PLAY) return;
     ui.screen = SCR_PAUSE;
     persist_game();
+    ClearTimer(tick_timer);
     draw_screen(1);
     return;
   }
@@ -1208,9 +1248,12 @@ static void title_tap(int x, int y) {
   ui.toast[0] = '\0';
   for (i = 0; i < 7; i++) {
     if (!hit_rect(ui.title_btn[i], x, y)) continue;
-    if (i == 0) start_mode(MODE_CLASSIC);
-    else if (i == 1) start_mode(MODE_ENDLESS);
-    else if (i == 2) start_mode(MODE_TIMED);
+    if (i == 0 || i == 1 || i == 2) {
+      int mode = i == 0 ? MODE_CLASSIC : i == 1 ? MODE_ENDLESS : MODE_TIMED;
+      refresh_save_peek();
+      if (ui.has_save) ask_new_game(mode);
+      else start_mode(mode);
+    }
     else if (i == 3) try_continue();
     else if (i == 4) {
       ui.score_mode = MODE_CLASSIC;
@@ -1218,6 +1261,7 @@ static void title_tap(int x, int y) {
       draw_screen(1);
     } else if (i == 5) {
       ui.help_page = 0;
+      ui.help_from = SCR_TITLE;
       ui.screen = SCR_HELP;
       draw_screen(1);
     } else {
@@ -1235,11 +1279,13 @@ static void pause_tap(int x, int y) {
     if (!hit_rect(r, x, y)) continue;
     if (i == 0) {
       ui.screen = SCR_PLAY;
+      arm_clock();
       draw_screen(1);
     } else if (i == 1) {
       ask_new_game(ui.game.mode);
     } else if (i == 2) {
       ui.help_page = 0;
+      ui.help_from = SCR_PAUSE;
       ui.screen = SCR_HELP;
       draw_screen(1);
     } else {
@@ -1304,7 +1350,7 @@ static void help_tap(int x, int y) {
     ui.help_page = !ui.help_page;
     draw_screen(1);
   } else if (hit_rect(back, x, y)) {
-    ui.screen = (ui.game.status == ST_PLAYING && ui.game.moves > 0) ? SCR_PAUSE : SCR_TITLE;
+    ui.screen = ui.help_from == SCR_PAUSE ? SCR_PAUSE : SCR_TITLE;
     draw_screen(1);
   }
 }
@@ -1343,6 +1389,7 @@ static int main_handler(int type, int par1, int par2) {
 
   if (type == EVT_SHOW || type == EVT_REPAINT) {
     draw_screen(1);
+    if (ui.screen == SCR_PLAY) arm_clock();
     return 0;
   }
 
@@ -1372,8 +1419,14 @@ static int main_handler(int type, int par1, int par2) {
     }
     if (par1 == KEY_BACK || par1 == KEY_MENU) {
       if (ui.screen == SCR_PLAY) {
+        settle_now();
+        if (ui.screen != SCR_PLAY) return 0;
         ui.screen = SCR_PAUSE;
         persist_game();
+        ClearTimer(tick_timer);
+        draw_screen(1);
+      } else if (ui.screen == SCR_HELP) {
+        ui.screen = ui.help_from == SCR_PAUSE ? SCR_PAUSE : SCR_TITLE;
         draw_screen(1);
       } else if (ui.screen != SCR_TITLE) {
         ui.screen = SCR_TITLE;

@@ -152,6 +152,7 @@ int board_can_swap(Board *b, int r0, int c0, int r1, int c1) {
   a = b->cells[r0][c0];
   d = b->cells[r1][c1];
   if (!cell_alive(a) || !cell_alive(d)) return 0;
+  if (a.locked || d.locked) return 0;
   if (a.kind == KIND_OMNIS || d.kind == KIND_OMNIS) return 1;
   if (cell_special(a) && cell_special(d)) return 1;
   board_swap(b, r0, c0, r1, c1);
@@ -193,7 +194,7 @@ int board_paint(Board *b, int r, int c, unsigned char color) {
   if (!board_in_bounds(r, c)) return 0;
   if (color < 1 || color > N_COLORS) return 0;
   cell = &b->cells[r][c];
-  if (!cell_alive(*cell) || cell->kind == KIND_OMNIS) return 0;
+  if (!cell_alive(*cell) || cell->kind == KIND_OMNIS || cell->locked) return 0;
   cell->color = color;
   return 1;
 }
@@ -686,23 +687,103 @@ static int obstacle_counts(int level, int *nlock, int *nblank) {
   return locks + blanks;
 }
 
+static int count_blanks(const Board *b) {
+  int r, c, n = 0;
+  for (r = 0; r < BOARD_N; r++)
+    for (c = 0; c < BOARD_N; c++)
+      if (cell_blank(b->cells[r][c])) n++;
+  return n;
+}
+
+static int count_locks(const Board *b) {
+  int r, c, n = 0;
+  for (r = 0; r < BOARD_N; r++)
+    for (c = 0; c < BOARD_N; c++)
+      if (b->cells[r][c].locked) n++;
+  return n;
+}
+
+static void trim_obstacles(Board *b, int nlock, int nblank) {
+  int r, c;
+  int locks = count_locks(b);
+  int blanks = count_blanks(b);
+  for (r = BOARD_N - 1; r >= 0 && locks > nlock; r--) {
+    for (c = BOARD_N - 1; c >= 0 && locks > nlock; c--) {
+      if (!b->cells[r][c].locked) continue;
+      b->cells[r][c].locked = 0;
+      locks--;
+    }
+  }
+  for (r = BOARD_N - 1; r >= 0 && blanks > nblank; r--) {
+    for (c = BOARD_N - 1; c >= 0 && blanks > nblank; c--) {
+      if (!cell_blank(b->cells[r][c])) continue;
+      b->cells[r][c] = make_normal(board_rand_color(b));
+      blanks--;
+    }
+  }
+}
+
+void board_trim_obstacles(Board *b, int level) {
+  int nlock = 0, nblank = 0;
+  int before_lock, before_blank;
+  if (!b) return;
+  obstacle_counts(level, &nlock, &nblank);
+  before_lock = count_locks(b);
+  before_blank = count_blanks(b);
+  trim_obstacles(b, nlock, nblank);
+  if ((count_locks(b) != before_lock || count_blanks(b) != before_blank) &&
+      (board_has_match(b) || !board_has_move(b)))
+    board_shuffle(b);
+}
+
+static void force_obstacles(Board *b, int nlock, int nblank) {
+  int r, c;
+  int placed = count_blanks(b);
+  for (r = 0; r < BOARD_N && placed < nblank; r++) {
+    for (c = 0; c < BOARD_N && placed < nblank; c++) {
+      if (cell_blank(b->cells[r][c]) || cell_special(b->cells[r][c])) continue;
+      b->cells[r][c] = make_blank();
+      placed++;
+    }
+  }
+  placed = count_locks(b);
+  for (r = 0; r < BOARD_N && placed < nlock; r++) {
+    for (c = 0; c < BOARD_N && placed < nlock; c++) {
+      if (!cell_alive(b->cells[r][c]) || cell_special(b->cells[r][c])) continue;
+      if (b->cells[r][c].locked) continue;
+      b->cells[r][c].locked = 1;
+      placed++;
+    }
+  }
+}
+
 void board_place_obstacles(Board *b, int level) {
   int nlock = 0, nblank = 0, tries, placed, r, c;
+  int have_lock, have_blank;
   obstacle_counts(level, &nlock, &nblank);
+  trim_obstacles(b, nlock, nblank);
+  have_lock = count_locks(b);
+  have_blank = count_blanks(b);
+  if (have_lock >= nlock && have_blank >= nblank) {
+    if (board_has_match(b) || !board_has_move(b)) board_shuffle(b);
+    return;
+  }
   if (nlock + nblank <= 0) return;
 
-  for (tries = 0; tries < 60; tries++) {
+  for (tries = 0; tries < 80; tries++) {
     Board tmp = *b;
-    placed = 0;
-    while (placed < nblank) {
+    int guard = 0;
+    placed = count_blanks(&tmp);
+    while (placed < nblank && guard++ < 400) {
       r = board_rand_n(&tmp, BOARD_N);
       c = board_rand_n(&tmp, BOARD_N);
       if (cell_blank(tmp.cells[r][c]) || cell_special(tmp.cells[r][c])) continue;
       tmp.cells[r][c] = make_blank();
       placed++;
     }
-    placed = 0;
-    while (placed < nlock) {
+    guard = 0;
+    placed = count_locks(&tmp);
+    while (placed < nlock && guard++ < 400) {
       r = board_rand_n(&tmp, BOARD_N);
       c = board_rand_n(&tmp, BOARD_N);
       if (!cell_alive(tmp.cells[r][c]) || cell_special(tmp.cells[r][c])) continue;
@@ -710,11 +791,16 @@ void board_place_obstacles(Board *b, int level) {
       tmp.cells[r][c].locked = 1;
       placed++;
     }
+    if (placed < nlock || count_blanks(&tmp) < nblank) continue;
     if (!board_has_match(&tmp) && board_has_move(&tmp)) {
       *b = tmp;
       return;
     }
   }
+
+  force_obstacles(b, nlock, nblank);
+  if (board_has_match(b) || !board_has_move(b))
+    board_shuffle(b);
 }
 
 void board_fill_stable(Board *b) {
@@ -764,5 +850,22 @@ void board_shuffle(Board *b) {
     for (i = 0; i < n; i++)
       b->cells[pos_r[i]][pos_c[i]] = list[i];
     if (!board_has_match(b) && board_has_move(b)) return;
+  }
+
+  /* Keep blank cells, but rebuild the stones if shuffling never settled. */
+  for (r = 0; r < BOARD_N; r++) {
+    for (c = 0; c < BOARD_N; c++) {
+      if (cell_blank(b->cells[r][c])) continue;
+      b->cells[r][c] = make_normal(board_rand_color(b));
+    }
+  }
+  for (tries = 0; tries < 80; tries++) {
+    if (!board_has_match(b) && board_has_move(b)) return;
+    for (r = 0; r < BOARD_N; r++) {
+      for (c = 0; c < BOARD_N; c++) {
+        if (cell_blank(b->cells[r][c])) continue;
+        b->cells[r][c] = make_normal(board_rand_color(b));
+      }
+    }
   }
 }

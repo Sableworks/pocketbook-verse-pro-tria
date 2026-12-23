@@ -427,6 +427,7 @@ int game_load(Game *g, const char *path) {
   if (g->goal_need < 1) set_goal(g);
   g->armed = PWR_NONE;
   g->combo = 0;
+  board_trim_obstacles(&g->board, g->level);
   return 1;
 }
 
